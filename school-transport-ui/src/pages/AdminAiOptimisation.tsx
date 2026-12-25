@@ -28,14 +28,21 @@ import {
   Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AdminLayout } from '../components/AdminLayout';
+import { BackendHealthBadge } from '../components/BackendHealthBadge';
 import { EtaBadge } from '../components/EtaBadge';
 import { MapCanvas } from '../components/MapCanvas';
 import {
   FUEL_PRICE_INR_PER_LITER,
   ML_MAE_METRICS,
 } from '../data/mockData';
+import {
+  computeLocalMaintenanceFallback,
+  getMaintenancePredictionWithFallback,
+  optimizeRouteWithBackendFallback,
+  type MaintenancePredictionResult,
+} from '../services/aiAnalyticsService';
 import {
   getAssignedCountForBus,
   haversineKm,
@@ -98,11 +105,49 @@ export function AdminAiOptimisation() {
   const [breakdownScope, setBreakdownScope] = useState<'bus' | 'stop'>('bus');
   const [blockedStopId, setBlockedStopId] = useState<string>('');
   const [chosenBackupBusId, setChosenBackupBusId] = useState<string>('');
+  const [remoteMaintenance, setRemoteMaintenance] =
+    useState<MaintenancePredictionResult | null>(null);
+  const [optimizingApi, setOptimizingApi] = useState(false);
 
   const selectedBus = useMemo(
     () => buses.find((b) => b.id === selectedBusId) ?? buses[0] ?? null,
     [buses, selectedBusId],
   );
+
+  const busSnapshotRef = useRef(buses);
+  useEffect(() => {
+    busSnapshotRef.current = buses;
+  }, [buses]);
+
+  const targetMaintBusId = selectedBus?.id ?? null;
+  useEffect(() => {
+    if (!targetMaintBusId) return undefined;
+    const targetBus = busSnapshotRef.current.find(
+      (b) => b.id === targetMaintBusId,
+    );
+    if (!targetBus) return undefined;
+    const controller = new AbortController();
+    void getMaintenancePredictionWithFallback(targetBus, controller.signal).then(
+      (res) => {
+        if (!controller.signal.aborted) {
+          setRemoteMaintenance(res);
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [targetMaintBusId]);
+
+  const activeMaintenance = useMemo<MaintenancePredictionResult | null>(() => {
+    if (!selectedBus) return null;
+    if (remoteMaintenance && remoteMaintenance.busId === selectedBus.id) {
+      return remoteMaintenance;
+    }
+    return {
+      busId: selectedBus.id,
+      source: 'fallback',
+      prediction: computeLocalMaintenanceFallback(selectedBus),
+    };
+  }, [selectedBus, remoteMaintenance]);
 
   const busStops = useMemo(
     () =>
@@ -329,11 +374,12 @@ export function AdminAiOptimisation() {
           style={{ marginBottom: 16 }}
         >
           <div>
-            <Space size={8} align="center">
+            <Space size={8} align="center" wrap>
               <NodeIndexOutlined style={{ fontSize: 20, color: '#2563eb' }} />
               <Title level={4} style={{ margin: 0 }}>
                 {t('nav.aiStudio')}
               </Title>
+              <BackendHealthBadge />
             </Space>
             <Text type="secondary" style={{ fontSize: 13 }}>
               {activeSchool.name} · OR-Tools VRP, fleet seat capacity, &amp; ML
@@ -500,10 +546,24 @@ export function AdminAiOptimisation() {
                         type="primary"
                         size="large"
                         block
+                        loading={optimizingApi}
                         icon={<RocketOutlined />}
                         onClick={() => {
                           approveOptimisedRoute(selectedBus.id);
                           setRouteMode('optimised');
+                          setOptimizingApi(true);
+                          void optimizeRouteWithBackendFallback({
+                            bus: selectedBus,
+                            stops: busStops,
+                            applyChanges: true,
+                          }).then((res) => {
+                            setOptimizingApi(false);
+                            if (res.source === 'backend' && res.data) {
+                              void message.success(
+                                `Backend optimizer synced (-${res.data.distance_saved_km} km, ${res.data.delay_adjusted_duration_min} min ETA).`,
+                              );
+                            }
+                          });
                           message.success(
                             `Approved & applied OR-Tools route for ${selectedBus.code} (-${kmSaved} km).`,
                           );
@@ -781,6 +841,96 @@ export function AdminAiOptimisation() {
                       pagination={{ pageSize: 10 }}
                     />
                   </Card>
+
+                  {activeMaintenance && (
+                    <Card
+                      variant="borderless"
+                      className="elevated-card ai-accent-card"
+                      title={
+                        <Space size={8}>
+                          <ToolOutlined style={{ color: '#06B6D4' }} />
+                          <span>
+                            Predictive Maintenance Score · {selectedBus.code}
+                          </span>
+                        </Space>
+                      }
+                      extra={
+                        <Tag
+                          color={
+                            activeMaintenance.source === 'backend'
+                              ? 'success'
+                              : 'purple'
+                          }
+                          variant="filled"
+                          style={{ marginInlineEnd: 0 }}
+                        >
+                          {activeMaintenance.source === 'backend'
+                            ? 'API Live'
+                            : 'Model Fallback'}
+                        </Tag>
+                      }
+                      styles={{ body: { padding: 14 } }}
+                    >
+                      <Row gutter={[12, 12]} align="middle">
+                        <Col xs={12} sm={7}>
+                          <Statistic
+                            title="Health Score"
+                            value={activeMaintenance.prediction.health_score}
+                            suffix="/ 100"
+                            styles={{
+                              content: {
+                                fontSize: 22,
+                                fontWeight: 800,
+                                color:
+                                  activeMaintenance.prediction.health_score >= 80
+                                    ? '#10B981'
+                                    : activeMaintenance.prediction.health_score >=
+                                        60
+                                      ? '#F59E0B'
+                                      : '#EF4444',
+                              },
+                            }}
+                          />
+                        </Col>
+                        <Col xs={12} sm={7}>
+                          <Statistic
+                            title="Until Next Service"
+                            value={Math.round(
+                              activeMaintenance.prediction.km_until_service,
+                            )}
+                            suffix="km"
+                            styles={{ content: { fontSize: 20, fontWeight: 700 } }}
+                          />
+                        </Col>
+                        <Col xs={24} sm={10}>
+                          <Space
+                            orientation="vertical"
+                            size={4}
+                            style={{ width: '100%' }}
+                          >
+                            <Tag
+                              color={
+                                activeMaintenance.prediction.risk_level === 'low'
+                                  ? 'success'
+                                  : activeMaintenance.prediction.risk_level ===
+                                      'medium'
+                                    ? 'warning'
+                                    : 'error'
+                              }
+                              variant="filled"
+                              style={{ marginInlineEnd: 0 }}
+                            >
+                              RISK:{' '}
+                              {activeMaintenance.prediction.risk_level.toUpperCase()}
+                            </Tag>
+                            <Text type="secondary" style={{ fontSize: 12 }}>
+                              {activeMaintenance.prediction.recommended_action}
+                            </Text>
+                          </Space>
+                        </Col>
+                      </Row>
+                    </Card>
+                  )}
 
                   {/* Visual "What-If" Breakdown / Road Block Simulation Sandbox */}
                   <Card

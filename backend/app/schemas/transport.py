@@ -11,12 +11,15 @@ from app.models.attendance import ScanType
 # ---------------------------------------------------------------------------
 class HealthOut(BaseModel):
     status: str
+    service: str = "School Transport Operations & ETA API"
+    version: str = "1.0.0"
     environment: str
     database_connected: bool
     database_message: str | None = None
     firebase_configured: bool
     firebase_message: str | None = None
     razorpay_configured: bool
+    razorpay_mode: Literal["live_test_key", "simulated_test"] = "simulated_test"
     timestamp: datetime
 
 

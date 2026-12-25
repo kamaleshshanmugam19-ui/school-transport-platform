@@ -38,7 +38,7 @@ import {
   Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AdminLayout } from '../components/AdminLayout';
 import { BackendHealthBadge } from '../components/BackendHealthBadge';
@@ -53,6 +53,11 @@ import {
   SCHOOL_ZONE_SPEED_LIMIT_KMH,
 } from '../data/mockData';
 import { isFirebaseConfigured } from '../lib/firebase';
+import {
+  computeLocalMaintenanceFallback,
+  getMaintenancePredictionWithFallback,
+  type MaintenancePredictionResult,
+} from '../services/aiAnalyticsService';
 import { subscribeToBusLocation } from '../services/transportService';
 import {
   computeDriverPresence,
@@ -192,6 +197,8 @@ export const AdminDashboard = memo(function AdminDashboard() {
   const [selectedReceipt, setSelectedReceipt] = useState<PaymentRecord | null>(
     null,
   );
+  const [remoteMaintenance, setRemoteMaintenance] =
+    useState<MaintenancePredictionResult | null>(null);
 
   useEffect(() => {
     if (!isFirebaseConfigured || !selectedAdminBusId) return undefined;
@@ -226,6 +233,48 @@ export const AdminDashboard = memo(function AdminDashboard() {
     () => allBuses.filter((b) => b.schoolId === activeSchool.id),
     [allBuses, activeSchool.id],
   );
+
+  const leadBus = useMemo(
+    () =>
+      (selectedAdminBusId
+        ? buses.find((b) => b.id === selectedAdminBusId)
+        : undefined) ??
+      buses[0] ??
+      null,
+    [buses, selectedAdminBusId],
+  );
+  const leadBusSnapshotRef = useRef(buses);
+  useEffect(() => {
+    leadBusSnapshotRef.current = buses;
+  }, [buses]);
+
+  const leadBusId = leadBus?.id ?? null;
+  useEffect(() => {
+    if (!leadBusId) return undefined;
+    const snapBus = leadBusSnapshotRef.current.find((b) => b.id === leadBusId);
+    if (!snapBus) return undefined;
+    const controller = new AbortController();
+    void getMaintenancePredictionWithFallback(snapBus, controller.signal).then(
+      (res) => {
+        if (!controller.signal.aborted) {
+          setRemoteMaintenance(res);
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [leadBusId]);
+
+  const leadMaintenance = useMemo<MaintenancePredictionResult | null>(() => {
+    if (!leadBus) return null;
+    if (remoteMaintenance && remoteMaintenance.busId === leadBus.id) {
+      return remoteMaintenance;
+    }
+    return {
+      busId: leadBus.id,
+      source: 'fallback',
+      prediction: computeLocalMaintenanceFallback(leadBus),
+    };
+  }, [leadBus, remoteMaintenance]);
   const stops = useMemo(
     () => allStops.filter((s) => s.schoolId === activeSchool.id),
     [allStops, activeSchool.id],
@@ -1245,6 +1294,27 @@ export const AdminDashboard = memo(function AdminDashboard() {
                       {metrics.serviceDueCount} Check Due
                     </Tag>
                   </div>
+                  {leadMaintenance && (
+                    <div className="dash-pay-row">
+                      <Text style={{ fontSize: 12 }}>
+                        Predictive Health ({leadMaintenance.prediction.bus_number})
+                      </Text>
+                      <Tag
+                        color={
+                          leadMaintenance.prediction.health_score >= 80
+                            ? 'success'
+                            : 'warning'
+                        }
+                        variant="filled"
+                        style={{ marginInlineEnd: 0 }}
+                      >
+                        {leadMaintenance.prediction.health_score}/100 ·{' '}
+                        {leadMaintenance.source === 'backend'
+                          ? 'API'
+                          : 'Fallback'}
+                      </Tag>
+                    </div>
+                  )}
                 </div>
               </Space>
             </Card>

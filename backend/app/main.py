@@ -54,19 +54,37 @@ app.add_middleware(
 )
 
 
+@app.get("/", tags=["Health"])
+def root_status() -> dict[str, object]:
+    """Root landing probe with quick links to health diagnostics and API docs."""
+    return {
+        "status": "ok",
+        "service": settings.APP_NAME,
+        "version": settings.APP_VERSION,
+        "environment": settings.ENVIRONMENT,
+        "health_url": "/api/health",
+        "docs_url": "/docs",
+    }
+
+
 @app.get("/api/health", response_model=HealthOut, tags=["Health"])
 def health_check() -> HealthOut:
     """Returns API, PostgreSQL, Firebase Auth, and Razorpay readiness status."""
     firebase_ready, firebase_msg = get_firebase_status()
     db_connected, db_msg = get_database_status()
+    razorpay_ready = settings.is_razorpay_configured
     return HealthOut(
         status="ok",
+        service=settings.APP_NAME,
+        version=settings.APP_VERSION,
         environment=settings.ENVIRONMENT,
         database_connected=db_connected,
-        database_message=db_msg,
+        database_message=db_msg or ("PostgreSQL connected" if db_connected else None),
         firebase_configured=firebase_ready,
-        firebase_message=firebase_msg,
-        razorpay_configured=settings.is_razorpay_configured,
+        firebase_message=firebase_msg
+        or ("Firebase Admin initialized" if firebase_ready else None),
+        razorpay_configured=razorpay_ready,
+        razorpay_mode="live_test_key" if razorpay_ready else "simulated_test",
         timestamp=datetime.now(timezone.utc),
     )
 

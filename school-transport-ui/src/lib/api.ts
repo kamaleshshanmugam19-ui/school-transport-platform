@@ -9,12 +9,15 @@ export const API_BASE_URL = (
 
 export interface BackendHealthResponse {
   status: string;
+  service?: string;
+  version?: string;
   environment: string;
   database_connected: boolean;
   database_message?: string | null;
   firebase_configured: boolean;
   firebase_message?: string | null;
   razorpay_configured: boolean;
+  razorpay_mode?: string;
   timestamp: string;
 }
 
@@ -59,6 +62,63 @@ export interface VerifyPaymentResponse {
     billing_month?: string | null;
     created_at: string;
   };
+}
+
+export interface RouteOptimizeStopInput {
+  id: string;
+  name: string;
+  lat: number;
+  lng: number;
+  scheduled_time?: string | null;
+  sequence?: number | null;
+}
+
+export interface BackendRouteOut {
+  id: string;
+  name: string;
+  bus_id?: string | null;
+  stops: Array<Record<string, unknown>>;
+  total_distance_km: number;
+  estimated_duration_min: number;
+  updated_at: string;
+}
+
+export interface RouteOptimizeBackendRequest {
+  delay_minutes?: number;
+  avg_speed_kmh?: number;
+  origin_lat?: number | null;
+  origin_lng?: number | null;
+  apply_changes?: boolean;
+  stops_override?: RouteOptimizeStopInput[] | null;
+}
+
+export interface RouteOptimizeBackendResponse {
+  route_id: string;
+  route_name: string;
+  bus_id?: string | null;
+  applied: boolean;
+  original_distance_km: number;
+  optimised_distance_km: number;
+  distance_saved_km: number;
+  distance_saved_pct: number;
+  base_duration_min: number;
+  delay_adjusted_duration_min: number;
+  optimised_stops: Array<Record<string, unknown>>;
+}
+
+export interface MaintenancePredictionResponse {
+  bus_id: string;
+  bus_number: string;
+  health_score: number;
+  risk_level: 'low' | 'medium' | 'high' | 'critical';
+  mileage_km: number;
+  next_service_km: number;
+  km_until_service: number;
+  last_service_date?: string | null;
+  days_since_last_service?: number | null;
+  maintenance_log_count: number;
+  recommended_action: string;
+  factors: string[];
 }
 
 export interface ApiResult<T> {
@@ -216,7 +276,7 @@ export function fetchBackendHealth(options?: {
   return requestJson<BackendHealthResponse>('/api/health', {
     method: 'GET',
     includeAuth: false,
-    timeoutMs: options?.timeoutMs ?? 8000,
+    timeoutMs: options?.timeoutMs ?? 15000,
     signal: options?.signal,
   });
 }
@@ -245,4 +305,52 @@ export function verifyBackendPayment(
     timeoutMs: options?.timeoutMs ?? 5500,
     signal: options?.signal,
   });
+}
+
+export function fetchBackendRoutes(options?: {
+  busId?: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}): Promise<ApiResult<BackendRouteOut[]>> {
+  const qs = options?.busId
+    ? `?bus_id=${encodeURIComponent(options.busId)}`
+    : '';
+  return requestJson<BackendRouteOut[]>(`/api/routes${qs}`, {
+    method: 'GET',
+    includeAuth: true,
+    timeoutMs: options?.timeoutMs ?? 5500,
+    signal: options?.signal,
+  });
+}
+
+export function optimizeBackendRoute(
+  routeId: string,
+  payload: RouteOptimizeBackendRequest,
+  options?: { signal?: AbortSignal; timeoutMs?: number },
+): Promise<ApiResult<RouteOptimizeBackendResponse>> {
+  return requestJson<RouteOptimizeBackendResponse>(
+    `/api/routes/${encodeURIComponent(routeId)}/optimize`,
+    {
+      method: 'POST',
+      body: payload,
+      includeAuth: true,
+      timeoutMs: options?.timeoutMs ?? 6000,
+      signal: options?.signal,
+    },
+  );
+}
+
+export function fetchBackendMaintenancePrediction(
+  busId: string,
+  options?: { signal?: AbortSignal; timeoutMs?: number },
+): Promise<ApiResult<MaintenancePredictionResponse>> {
+  return requestJson<MaintenancePredictionResponse>(
+    `/api/buses/${encodeURIComponent(busId)}/maintenance-prediction`,
+    {
+      method: 'GET',
+      includeAuth: true,
+      timeoutMs: options?.timeoutMs ?? 5500,
+      signal: options?.signal,
+    },
+  );
 }

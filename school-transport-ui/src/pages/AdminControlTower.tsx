@@ -39,6 +39,7 @@ import { SCHOOL_ZONE_SPEED_LIMIT_KMH } from '../data/mockData';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { useThrottledCallback } from '../hooks/useThrottledCallback';
 import { isFirebaseConfigured } from '../lib/firebase';
+import { optimizeRouteWithBackendFallback } from '../services/aiAnalyticsService';
 import {
   calculateEtaMinutesToStop,
   subscribeToBusLocation,
@@ -764,6 +765,11 @@ export function AdminControlTower() {
                               approvalStatus: 'approved',
                             }).catch(() => {});
                           }
+                          void optimizeRouteWithBackendFallback({
+                            bus: selectedBus,
+                            stops: selectedBusStops,
+                            applyChanges: true,
+                          });
                           message.success(
                             `Approved & applied OR-Tools route for ${selectedBus.code}.`,
                           );

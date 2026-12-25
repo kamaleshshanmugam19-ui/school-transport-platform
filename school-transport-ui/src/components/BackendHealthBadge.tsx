@@ -47,15 +47,20 @@ export const BackendHealthBadge = memo(function BackendHealthBadge() {
     error: null,
   });
   const abortRef = useRef<AbortController | null>(null);
+  const retryTimerRef = useRef<number | null>(null);
 
   const handleRetry = useCallback(() => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     setState((prev) => ({ ...prev, loading: true, error: null }));
     void fetchBackendHealth({
       signal: controller.signal,
-      timeoutMs: 8000,
+      timeoutMs: 15000,
     }).then((res) => {
       if (!controller.signal.aborted) {
         setState(toHealthBadgeState(res));
@@ -66,16 +71,43 @@ export const BackendHealthBadge = memo(function BackendHealthBadge() {
   useEffect(() => {
     const controller = new AbortController();
     abortRef.current = controller;
+
     void fetchBackendHealth({
       signal: controller.signal,
-      timeoutMs: 8000,
+      timeoutMs: 15000,
     }).then((res) => {
-      if (!controller.signal.aborted) {
+      if (controller.signal.aborted) return;
+      if (res.ok || !res.wakingUp) {
         setState(toHealthBadgeState(res));
+        return;
       }
+
+      // Render free tier may still be booting on cold start; perform one automatic follow-up probe
+      setState({
+        loading: true,
+        wakingUp: true,
+        health: null,
+        error: res.fallbackReason ?? 'Waking Render backend…',
+      });
+      retryTimerRef.current = window.setTimeout(() => {
+        if (controller.signal.aborted) return;
+        void fetchBackendHealth({
+          signal: controller.signal,
+          timeoutMs: 20000,
+        }).then((retryRes) => {
+          if (!controller.signal.aborted) {
+            setState(toHealthBadgeState(retryRes));
+          }
+        });
+      }, 2500);
     });
+
     return () => {
       controller.abort();
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -101,7 +133,7 @@ export const BackendHealthBadge = memo(function BackendHealthBadge() {
     const fullyReady =
       health.database_connected && health.firebase_configured;
     const tooltipLines = [
-      `Backend: ${API_BASE_URL}`,
+      `Backend: ${API_BASE_URL} (${health.environment})`,
       `PostgreSQL: ${health.database_connected ? 'Connected' : 'Disconnected'}${
         health.database_message ? ` (${health.database_message})` : ''
       }`,
@@ -129,7 +161,7 @@ export const BackendHealthBadge = memo(function BackendHealthBadge() {
           style={{ marginInlineEnd: 0, cursor: 'pointer' }}
           onClick={handleRetry}
         >
-          {fullyReady ? 'API Live' : 'API Online · Setup Pending'}
+          {fullyReady ? 'Backend Healthy · DB + Auth OK' : 'API Online · Setup Pending'}
         </Tag>
       </Tooltip>
     );
