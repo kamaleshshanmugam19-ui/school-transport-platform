@@ -1,7 +1,27 @@
 # Secrets & local environment files
 .env
+**/.env
 .env.*
+**/.env.*
 !.env.example
+!**/.env.example
+*firebase-adminsdk*.json
+*service-account*.json
+firebase-service-account.json
+**/firebase-service-account.json
+serviceAccountKey.json
+**/serviceAccountKey.json
+
+# Python / FastAPI
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+**/.venv/
+venv/
+**/venv/
+.pytest_cache/
 
 # Dependencies & build outputs
 node_modules/

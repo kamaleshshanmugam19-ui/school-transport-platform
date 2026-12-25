@@ -1,0 +1,22 @@
+# Local environment variables (never commit real secrets)
+.env
+.env.*
+!.env.example
+
+# Firebase Admin service account credentials
+firebase-service-account.json
+serviceAccountKey.json
+*service-account*.json
+*firebase-adminsdk*.json
+
+# Python virtual environments & bytecode caches
+venv/
+.venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Local SQLite fallback databases
+*.db
+*.sqlite3
