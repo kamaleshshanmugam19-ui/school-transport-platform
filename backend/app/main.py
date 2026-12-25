@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.auth import get_firebase_status, init_firebase_admin
 from app.config import get_settings
-from app.database import check_database_connection, create_tables
+from app.database import create_tables, get_database_status
 from app.routers import attendance, buses, payments, routes
 from app.schemas.transport import HealthOut
 
@@ -58,11 +58,12 @@ app.add_middleware(
 def health_check() -> HealthOut:
     """Returns API, PostgreSQL, Firebase Auth, and Razorpay readiness status."""
     firebase_ready, firebase_msg = get_firebase_status()
-    db_connected = check_database_connection()
+    db_connected, db_msg = get_database_status()
     return HealthOut(
         status="ok",
         environment=settings.ENVIRONMENT,
         database_connected=db_connected,
+        database_message=db_msg,
         firebase_configured=firebase_ready,
         firebase_message=firebase_msg,
         razorpay_configured=settings.is_razorpay_configured,

@@ -41,6 +41,7 @@ import type { ColumnsType } from 'antd/es/table';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AdminLayout } from '../components/AdminLayout';
+import { BackendHealthBadge } from '../components/BackendHealthBadge';
 import { MapBusSearchBar } from '../components/MapBusSearchBar';
 import { MapCanvas } from '../components/MapCanvas';
 import { DigitalReceiptModal } from '../components/RazorpayCheckoutModal';
@@ -662,6 +663,7 @@ export const AdminDashboard = memo(function AdminDashboard() {
                 <Tag color="purple" variant="filled" style={{ marginInlineEnd: 0 }}>
                   {t('demo.simulatedData')}
                 </Tag>
+                <BackendHealthBadge />
               </Space>
 
               <Title level={3} style={{ margin: '8px 0 2px' }}>

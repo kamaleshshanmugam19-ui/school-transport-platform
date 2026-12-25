@@ -22,11 +22,12 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { memo, useCallback, useState } from 'react';
+import { memo, useCallback, useRef, useState } from 'react';
 import { FEE_PLANS, SCHOOL_CAMPUS } from '../data/mockData';
 import {
   getRazorpayKeyConfig,
   openRazorpayCheckout,
+  type BackendPaymentOrderContext,
 } from '../services/paymentService';
 import { useT } from '../store/useTransportStore';
 import type {
@@ -55,6 +56,7 @@ interface RazorpayCheckoutModalProps {
     method: PaymentMethod,
     simulateFailure?: boolean,
     externalPaymentId?: string,
+    backendOrder?: BackendPaymentOrderContext,
   ) => void;
 }
 
@@ -80,6 +82,9 @@ export const RazorpayCheckoutModal = memo(function RazorpayCheckoutModal({
   const [bank, setBank] = useState('HDFC Bank (Test)');
   const [launchingSdk, setLaunchingSdk] = useState(false);
   const [sdkWarning, setSdkWarning] = useState<string | null>(null);
+  const pendingBackendOrderRef = useRef<BackendPaymentOrderContext | undefined>(
+    undefined,
+  );
 
   const plan = FEE_PLANS[cycle];
   const payableInr =
@@ -102,9 +107,11 @@ export const RazorpayCheckoutModal = memo(function RazorpayCheckoutModal({
         amountInr: payableInr,
         month: billingPeriod,
         schoolName,
-        onSuccess: (paymentId) => {
+        onSuccess: (paymentId, backendOrder) => {
           setLaunchingSdk(false);
-          onPay(method, false, paymentId);
+          const resolvedOrder = backendOrder ?? pendingBackendOrderRef.current;
+          pendingBackendOrderRef.current = undefined;
+          onPay(method, false, paymentId, resolvedOrder);
         },
         onDismiss: () => {
           setLaunchingSdk(false);
@@ -114,6 +121,9 @@ export const RazorpayCheckoutModal = memo(function RazorpayCheckoutModal({
           setSdkWarning(reason);
         },
       });
+      if (result.backendOrder) {
+        pendingBackendOrderRef.current = result.backendOrder;
+      }
       if (!result.launched) {
         setLaunchingSdk(false);
         setSdkWarning(
@@ -298,7 +308,11 @@ export const RazorpayCheckoutModal = memo(function RazorpayCheckoutModal({
               borderColor: '#10B981',
               color: '#10B981',
             }}
-            onClick={() => onPay(method, false)}
+            onClick={() => {
+              const ctx = pendingBackendOrderRef.current;
+              pendingBackendOrderRef.current = undefined;
+              onPay(method, false, undefined, ctx);
+            }}
           >
             {t('payment.simulateTest')} (₹{payableInr.toLocaleString('en-IN')})
           </Button>

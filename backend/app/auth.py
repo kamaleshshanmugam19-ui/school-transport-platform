@@ -1,8 +1,9 @@
 import json
+import logging
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 import firebase_admin
 from fastapi import Depends, HTTPException, status
@@ -15,6 +16,8 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database import get_db
 from app.models.user import User
+
+logger = logging.getLogger("app.auth")
 
 UserRole = Literal["admin", "driver", "parent"]
 VALID_ROLES: frozenset[str] = frozenset({"admin", "driver", "parent"})
@@ -33,6 +36,86 @@ class AuthenticatedUser:
     role: UserRole
     full_name: str
     db_user_id: int | None
+
+
+def _parse_service_account_json(
+    raw_value: str | None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """
+    Safely parses FIREBASE_SERVICE_ACCOUNT_JSON from environment variables.
+    Returns (cert_dict, None) on valid JSON, (None, None) when blank/empty,
+    or (None, error_message) when non-empty JSON is malformed.
+    """
+    cleaned = (raw_value or "").strip().lstrip("\ufeff").strip()
+    if not cleaned or cleaned.lower() in {"null", "none", "undefined", '""', "''"}:
+        return None, None
+
+    parsed: Any = None
+    last_json_err: json.JSONDecodeError | None = None
+
+    try:
+        parsed = json.loads(cleaned)
+        # Handle double-JSON-encoded strings (e.g. "\"{\\\"type\\\": ...}\"")
+        if isinstance(parsed, str):
+            inner = parsed.strip().lstrip("\ufeff").strip()
+            if not inner or inner.lower() in {"null", "none", "undefined"}:
+                return None, None
+            parsed = json.loads(inner)
+    except json.JSONDecodeError as exc:
+        last_json_err = exc
+        # Fallback if whole payload was wrapped in single/double quotes on Render
+        if len(cleaned) >= 2 and (
+            (cleaned.startswith("'") and cleaned.endswith("'"))
+            or (cleaned.startswith('"') and cleaned.endswith('"'))
+        ):
+            unwrapped = cleaned[1:-1].strip().lstrip("\ufeff").strip()
+            if not unwrapped:
+                return None, None
+            for candidate in (unwrapped, unwrapped.replace('\\"', '"')):
+                try:
+                    parsed = json.loads(candidate)
+                    last_json_err = None
+                    break
+                except json.JSONDecodeError as retry_exc:
+                    last_json_err = retry_exc
+
+    if last_json_err is not None:
+        return (
+            None,
+            "Malformed FIREBASE_SERVICE_ACCOUNT_JSON "
+            f"(line {last_json_err.lineno}, col {last_json_err.colno}: {last_json_err.msg}). "
+            "Paste the exact unquoted service-account JSON downloaded from Firebase Console.",
+        )
+
+    if parsed is None:
+        return None, None
+
+    if not isinstance(parsed, dict):
+        return (
+            None,
+            "Malformed FIREBASE_SERVICE_ACCOUNT_JSON: expected a JSON object containing "
+            "'client_email' and 'private_key'.",
+        )
+
+    missing_keys = [
+        key for key in ("client_email", "private_key") if not parsed.get(key)
+    ]
+    if missing_keys:
+        return (
+            None,
+            "Incomplete FIREBASE_SERVICE_ACCOUNT_JSON: missing required field(s) "
+            f"{', '.join(missing_keys)}.",
+        )
+
+    private_key = parsed.get("private_key")
+    if isinstance(private_key, str):
+        parsed["private_key"] = (
+            private_key.replace("\\\\n", "\n")
+            .replace("\\n", "\n")
+            .replace("\r\n", "\n")
+        )
+
+    return parsed, None
 
 
 def init_firebase_admin() -> tuple[bool, str | None]:
@@ -54,24 +137,27 @@ def init_firebase_admin() -> tuple[bool, str | None]:
     )
 
     try:
-        raw_json = (settings.FIREBASE_SERVICE_ACCOUNT_JSON or "").strip()
-        creds_path = (settings.FIREBASE_CREDENTIALS_PATH or "").strip()
+        cert_dict, json_err = _parse_service_account_json(
+            settings.FIREBASE_SERVICE_ACCOUNT_JSON
+        )
+        if json_err:
+            logger.warning("Firebase config error: %s", json_err)
+            _firebase_init_error = json_err
+            return False, _firebase_init_error
 
-        if raw_json:
-            cert_dict = json.loads(raw_json)
-            if isinstance(cert_dict.get("private_key"), str):
-                cert_dict["private_key"] = cert_dict["private_key"].replace("\\n", "\n")
+        if cert_dict is not None:
             cred = credentials.Certificate(cert_dict)
             firebase_admin.initialize_app(cred, options=options)
             _firebase_init_error = None
             return True, None
 
+        creds_path = (settings.FIREBASE_CREDENTIALS_PATH or "").strip()
         if creds_path:
             if not os.path.isfile(creds_path):
                 _firebase_init_error = (
                     f"Firebase credentials file not found at '{creds_path}'. "
-                    "Set FIREBASE_CREDENTIALS_PATH to a valid service account JSON or "
-                    "provide FIREBASE_SERVICE_ACCOUNT_JSON."
+                    "Set FIREBASE_SERVICE_ACCOUNT_JSON in Render Environment or "
+                    "provide a valid local service-account JSON file."
                 )
                 return False, _firebase_init_error
             cred = credentials.Certificate(creds_path)
@@ -85,11 +171,12 @@ def init_firebase_admin() -> tuple[bool, str | None]:
             return True, None
 
         _firebase_init_error = (
-            "Firebase Admin credentials are not configured. Set "
-            "FIREBASE_CREDENTIALS_PATH or FIREBASE_SERVICE_ACCOUNT_JSON in .env."
+            "Firebase Admin credentials are not configured. Paste your Firebase "
+            "service account JSON into FIREBASE_SERVICE_ACCOUNT_JSON."
         )
         return False, _firebase_init_error
     except Exception as exc:
+        logger.warning("Failed to initialize Firebase Admin SDK: %s", exc)
         _firebase_init_error = f"Failed to initialize Firebase Admin SDK: {exc}"
         return False, _firebase_init_error
 

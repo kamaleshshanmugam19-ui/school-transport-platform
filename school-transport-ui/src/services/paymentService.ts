@@ -9,6 +9,11 @@ import {
   where,
 } from 'firebase/firestore';
 import type { Unsubscribe } from 'firebase/firestore';
+import {
+  createBackendPaymentOrder,
+  verifyBackendPayment,
+  type CreatePaymentOrderResponse,
+} from '../lib/api';
 import { db, isFirebaseConfigured } from '../lib/firebase';
 import type {
   BillingCycle,
@@ -40,6 +45,7 @@ interface RazorpayInstanceOptions {
   currency: 'INR';
   name: string;
   description: string;
+  order_id?: string;
   prefill?: {
     name?: string;
     email?: string;
@@ -148,6 +154,12 @@ export function loadRazorpayScript(): Promise<boolean> {
   return razorpayScriptLoadPromise;
 }
 
+export interface BackendPaymentOrderContext {
+  orderId: string;
+  signature?: string;
+  simulated: boolean;
+}
+
 export interface LaunchRazorpayCheckoutInput {
   studentId: string;
   studentName: string;
@@ -159,7 +171,10 @@ export interface LaunchRazorpayCheckoutInput {
   amountInr: number;
   month: string;
   schoolName: string;
-  onSuccess: (paymentId: string) => void;
+  onSuccess: (
+    paymentId: string,
+    backendOrder?: BackendPaymentOrderContext,
+  ) => void;
   onDismiss?: () => void;
   onError?: (reason: string) => void;
 }
@@ -168,16 +183,46 @@ export interface LaunchRazorpayResult {
   launched: boolean;
   missingKey?: boolean;
   warning?: string;
+  backendOrder?: BackendPaymentOrderContext;
 }
 
 export async function openRazorpayCheckout(
   input: LaunchRazorpayCheckoutInput,
 ): Promise<LaunchRazorpayResult> {
   const { keyId, isConfigured } = getRazorpayKeyConfig();
-  if (!isConfigured) {
+
+  // Attempt FastAPI POST /api/payments/create-order first; fall back gracefully if
+  // Render free tier is waking up or user is in offline/demo session mode.
+  const orderRes = await createBackendPaymentOrder({
+    student_id: input.studentId,
+    amount_inr: input.amountInr,
+    billing_month: input.month,
+    currency: 'INR',
+  });
+  const backendOrder: CreatePaymentOrderResponse | null =
+    orderRes.ok && orderRes.data ? orderRes.data : null;
+
+  const backendHasRealOrder = Boolean(
+    backendOrder && !backendOrder.simulated && backendOrder.key_id,
+  );
+  const resolvedKey = isConfigured
+    ? keyId
+    : backendHasRealOrder && backendOrder
+      ? backendOrder.key_id
+      : '';
+
+  const fallbackOrderCtx: BackendPaymentOrderContext | undefined = backendOrder
+    ? {
+        orderId: backendOrder.razorpay_order_id,
+        simulated: backendOrder.simulated,
+      }
+    : undefined;
+
+  if (!resolvedKey) {
     return {
       launched: false,
       missingKey: true,
+      backendOrder: fallbackOrderCtx,
       warning:
         'VITE_RAZORPAY_KEY_ID is not configured — use Simulate Test Payment below or set a Razorpay Test Key in .env.',
     };
@@ -188,16 +233,25 @@ export async function openRazorpayCheckout(
     return {
       launched: false,
       missingKey: false,
+      backendOrder: fallbackOrderCtx,
       warning:
         'Could not load Razorpay Checkout script (offline or blocked) — use Simulate Test Payment below.',
     };
   }
 
-  const amountPaise = Math.max(100, Math.round(input.amountInr * 100));
+  const amountPaise =
+    backendOrder && !backendOrder.simulated
+      ? backendOrder.amount_paise
+      : Math.max(100, Math.round(input.amountInr * 100));
+
   const instance = new window.Razorpay({
-    key: keyId,
+    key: resolvedKey,
     amount: amountPaise,
     currency: 'INR',
+    order_id:
+      backendOrder && !backendOrder.simulated
+        ? backendOrder.razorpay_order_id
+        : undefined,
     name: input.schoolName,
     description: `${input.month} · ${input.studentName} (${input.busCode})`,
     prefill: {
@@ -215,7 +269,20 @@ export async function openRazorpayCheckout(
     },
     handler: (response) => {
       if (response?.razorpay_payment_id) {
-        input.onSuccess(response.razorpay_payment_id);
+        const orderCtx: BackendPaymentOrderContext | undefined =
+          response.razorpay_order_id || backendOrder
+            ? {
+                orderId:
+                  response.razorpay_order_id ||
+                  backendOrder?.razorpay_order_id ||
+                  '',
+                signature: response.razorpay_signature,
+                simulated: Boolean(
+                  backendOrder?.simulated ?? !response.razorpay_signature,
+                ),
+              }
+            : undefined;
+        input.onSuccess(response.razorpay_payment_id, orderCtx);
       } else {
         input.onError?.('Payment completed without a Razorpay payment ID.');
       }
@@ -471,4 +538,98 @@ export function subscribeToPayments(
       onError?.(err);
     },
   );
+}
+
+/* ==========================================================================
+   FastAPI Backend Order + Verification with Cold-Start Fallback
+   ========================================================================== */
+
+export interface BackendSyncPaymentResult {
+  verified: boolean;
+  simulated?: boolean;
+  wakingUp?: boolean;
+  fallbackReason?: string;
+}
+
+export async function syncPaymentWithBackend(input: {
+  studentId: string;
+  amountInr: number;
+  billingMonth: string;
+  paymentId: string;
+  orderContext?: BackendPaymentOrderContext;
+}): Promise<BackendSyncPaymentResult> {
+  let orderId = input.orderContext?.orderId ?? '';
+  let simulated = input.orderContext?.simulated ?? true;
+  const signature = input.orderContext?.signature ?? '';
+
+  if (!orderId) {
+    const createRes = await createBackendPaymentOrder({
+      student_id: input.studentId,
+      amount_inr: input.amountInr,
+      billing_month: input.billingMonth,
+      currency: 'INR',
+    });
+    if (!createRes.ok || !createRes.data) {
+      return {
+        verified: false,
+        wakingUp: createRes.wakingUp,
+        fallbackReason: createRes.fallbackReason,
+      };
+    }
+    orderId = createRes.data.razorpay_order_id;
+    simulated = createRes.data.simulated;
+  }
+
+  const verifyRes = await verifyBackendPayment({
+    razorpay_order_id: orderId,
+    razorpay_payment_id: input.paymentId,
+    razorpay_signature: signature,
+    simulated: simulated || !signature,
+  });
+
+  if (!verifyRes.ok || !verifyRes.data) {
+    return {
+      verified: false,
+      wakingUp: verifyRes.wakingUp,
+      fallbackReason: verifyRes.fallbackReason,
+    };
+  }
+
+  return {
+    verified: Boolean(verifyRes.data.verified),
+    simulated: verifyRes.data.simulated,
+  };
+}
+
+export async function finalizeFeePaymentPersistence(input: {
+  firestoreInput: RecordPaymentReceiptInput;
+  backendContext?: BackendPaymentOrderContext;
+  onFirestoreSaved?: (saved: PaymentRecord) => void;
+}): Promise<{ backendVerified: boolean; fallbackReason?: string }> {
+  const [fsOutcome, apiOutcome] = await Promise.allSettled([
+    recordPaymentReceiptInFirestore(input.firestoreInput),
+    syncPaymentWithBackend({
+      studentId: input.firestoreInput.studentId,
+      amountInr: input.firestoreInput.amount,
+      billingMonth: input.firestoreInput.month,
+      paymentId: input.firestoreInput.paymentId,
+      orderContext: input.backendContext,
+    }),
+  ]);
+
+  if (fsOutcome.status === 'fulfilled') {
+    input.onFirestoreSaved?.(fsOutcome.value);
+  }
+
+  if (apiOutcome.status === 'fulfilled') {
+    return {
+      backendVerified: apiOutcome.value.verified,
+      fallbackReason: apiOutcome.value.fallbackReason,
+    };
+  }
+
+  return {
+    backendVerified: false,
+    fallbackReason: 'Backend verification skipped — receipt stored safely.',
+  };
 }

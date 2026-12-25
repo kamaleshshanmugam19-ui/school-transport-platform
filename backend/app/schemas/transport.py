@@ -13,6 +13,7 @@ class HealthOut(BaseModel):
     status: str
     environment: str
     database_connected: bool
+    database_message: str | None = None
     firebase_configured: bool
     firebase_message: str | None = None
     razorpay_configured: bool

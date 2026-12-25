@@ -41,12 +41,18 @@ class Settings(BaseSettings):
 
     @property
     def normalized_database_url(self) -> str:
-        """Normalizes Render/Railway postgres:// URLs for SQLAlchemy psycopg2."""
-        raw = self.DATABASE_URL.strip()
-        if raw.startswith("postgres://"):
-            return raw.replace("postgres://", "postgresql+psycopg2://", 1)
-        if raw.startswith("postgresql://"):
-            return raw.replace("postgresql://", "postgresql+psycopg2://", 1)
+        """Normalizes Render/Railway postgres:// URLs and strips extra quotes."""
+        raw = (self.DATABASE_URL or "").lstrip("\ufeff").strip()
+        while len(raw) >= 2 and (
+            (raw.startswith('"') and raw.endswith('"'))
+            or (raw.startswith("'") and raw.endswith("'"))
+        ):
+            raw = raw[1:-1].strip()
+        lower = raw.lower()
+        if lower.startswith("postgres://"):
+            return "postgresql+psycopg2://" + raw[len("postgres://") :]
+        if lower.startswith("postgresql://"):
+            return "postgresql+psycopg2://" + raw[len("postgresql://") :]
         return raw
 
     @property

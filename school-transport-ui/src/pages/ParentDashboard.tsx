@@ -48,7 +48,10 @@ import {
   formatAttendanceClock,
 } from '../utils/qrAttendance';
 import { isFirebaseConfigured } from '../lib/firebase';
-import { recordPaymentReceiptInFirestore } from '../services/paymentService';
+import {
+  finalizeFeePaymentPersistence,
+  type BackendPaymentOrderContext,
+} from '../services/paymentService';
 import {
   calculateEtaMinutesToStop,
   subscribeToBusLocation,
@@ -864,6 +867,7 @@ export const ParentDashboard = memo(function ParentDashboard() {
             method: PaymentMethod,
             simulateFailure = false,
             externalPaymentId?: string,
+            backendOrder?: BackendPaymentOrderContext,
           ) => {
             const res = processRazorpayPayment({
               paymentId: dueInvoice?.id,
@@ -877,31 +881,34 @@ export const ParentDashboard = memo(function ParentDashboard() {
             setCheckoutOpen(false);
             if (res.ok && res.record) {
               const paidRec = res.record;
-              void recordPaymentReceiptInFirestore({
-                invoiceId: paidRec.id,
-                schoolId: school.id,
-                receiptId: paidRec.receiptId,
-                studentId: student.id,
-                studentName: student.name,
-                parentName: student.parentName,
-                busId: bus.id,
-                busCode: bus.code,
-                amount: paidRec.amountInr,
-                paymentId: paidRec.transactionId,
-                month: paidRec.billingPeriod,
-                monthKey: paidRec.monthKey,
-                cycle: paidRec.cycle,
-                method,
-                dueDate: paidRec.dueDate,
-              })
-                .then((saved) => {
-                  mergeRemotePayments([saved]);
-                })
-                .catch(() => {});
+              setReceiptModalRecord(paidRec);
               void message.success(
                 `Fee paid! Digital receipt ${paidRec.receiptId} saved.`,
               );
-              setReceiptModalRecord(paidRec);
+              void finalizeFeePaymentPersistence({
+                firestoreInput: {
+                  invoiceId: paidRec.id,
+                  schoolId: school.id,
+                  receiptId: paidRec.receiptId,
+                  studentId: student.id,
+                  studentName: student.name,
+                  parentName: student.parentName,
+                  busId: bus.id,
+                  busCode: bus.code,
+                  amount: paidRec.amountInr,
+                  paymentId: paidRec.transactionId,
+                  month: paidRec.billingPeriod,
+                  monthKey: paidRec.monthKey,
+                  cycle: paidRec.cycle,
+                  method,
+                  dueDate: paidRec.dueDate,
+                },
+                backendContext: backendOrder,
+                onFirestoreSaved: (saved) => {
+                  mergeRemotePayments([saved]);
+                  setReceiptModalRecord(saved);
+                },
+              });
             } else {
               void message.error(res.error ?? 'Payment failed.');
             }

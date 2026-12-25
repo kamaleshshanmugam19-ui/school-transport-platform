@@ -25,13 +25,17 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import { useCallback, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { BackendHealthBadge } from '../components/BackendHealthBadge';
 import { ParentLayout } from '../components/ParentLayout';
 import {
   DigitalReceiptModal,
   RazorpayCheckoutModal,
 } from '../components/RazorpayCheckoutModal';
 import { FEE_PLANS, SCHOOL_CAMPUS } from '../data/mockData';
-import { recordPaymentReceiptInFirestore } from '../services/paymentService';
+import {
+  finalizeFeePaymentPersistence,
+  type BackendPaymentOrderContext,
+} from '../services/paymentService';
 import { useT, useTransportStore } from '../store/useTransportStore';
 import type {
   BillingCycle,
@@ -134,10 +138,11 @@ export function ParentPayments() {
   const currentPlan = FEE_PLANS[billingCycle];
 
   const handleCheckoutComplete = useCallback(
-    async (
+    (
       method: PaymentMethod,
       simulateFailure = false,
       externalPaymentId?: string,
+      backendOrder?: BackendPaymentOrderContext,
     ) => {
       const activeTarget = checkoutTarget;
       const res = processRazorpayPayment({
@@ -152,33 +157,35 @@ export function ParentPayments() {
       handleCloseCheckout();
 
       if (res.ok && res.record) {
-        let finalRecord = res.record;
-        try {
-          finalRecord = await recordPaymentReceiptInFirestore({
-            invoiceId: res.record.id,
+        const localRecord = res.record;
+        setReceiptRecord(localRecord);
+        void message.success(
+          `Payment successful via Razorpay Test Mode! Receipt ${localRecord.receiptId}`,
+        );
+        void finalizeFeePaymentPersistence({
+          firestoreInput: {
+            invoiceId: localRecord.id,
             schoolId: school.id,
-            receiptId: res.record.receiptId,
+            receiptId: localRecord.receiptId,
             studentId: student.id,
             studentName: student.name,
             parentName: student.parentName,
             busId: bus.id,
             busCode: bus.code,
-            amount: res.record.amountInr,
-            paymentId: res.record.transactionId,
-            month: res.record.billingPeriod,
-            monthKey: res.record.monthKey,
-            cycle: res.record.cycle,
+            amount: localRecord.amountInr,
+            paymentId: localRecord.transactionId,
+            month: localRecord.billingPeriod,
+            monthKey: localRecord.monthKey,
+            cycle: localRecord.cycle,
             method,
-            dueDate: res.record.dueDate,
-          });
-          mergeRemotePayments([finalRecord]);
-        } catch {
-          // Local store state already marks PAID cleanly
-        }
-        void message.success(
-          `Payment successful via Razorpay Test Mode! Receipt ${finalRecord.receiptId}`,
-        );
-        setReceiptRecord(finalRecord);
+            dueDate: localRecord.dueDate,
+          },
+          backendContext: backendOrder,
+          onFirestoreSaved: (saved) => {
+            mergeRemotePayments([saved]);
+            setReceiptRecord(saved);
+          },
+        });
       } else {
         void message.error(res.error ?? 'Payment failed.');
       }
@@ -351,6 +358,7 @@ export function ParentPayments() {
               </Text>
             </div>
           </div>
+          <BackendHealthBadge />
         </Flex>
 
         {dueInvoice ? (
@@ -578,8 +586,8 @@ export function ParentPayments() {
           billingPeriod={checkoutTarget?.billingPeriod ?? 'Dec 2026'}
           amountInr={checkoutTarget?.amountInr}
           onCancel={handleCloseCheckout}
-          onPay={(method, simFail, extId) =>
-            void handleCheckoutComplete(method, simFail, extId)
+          onPay={(method, simFail, extId, backendOrder) =>
+            handleCheckoutComplete(method, simFail, extId, backendOrder)
           }
         />
 
